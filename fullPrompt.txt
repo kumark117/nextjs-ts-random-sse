@@ -1,0 +1,194 @@
+You are an expert Next.js + TypeScript developer. Generate a complete, production-ready Next.js project based on the following requirements. The result should be a runnable project that I can open in my editor, run `npm install`, then `npm run dev`, and later deploy to Vercel.
+
+High-level app description
+--------------------------
+
+Build an app called **"The Real-time Random Number Streamer with Configurable Frequency"**.
+
+The app should:
+- Use **Next.js (latest stable, 14+) with the App Router** and **TypeScript**.
+- Use the **Node.js runtime** for any server code that needs SSE (NOT edge).
+- Use **Tailwind CSS** for styling and a modern, dark, responsive UI.
+- Run with `npm run dev` locally and be deployable to Vercel without extra changes.
+
+Core behavior
+-------------
+
+1. **Server-Sent Events (SSE) endpoint**
+   - Implement an SSE endpoint using an **App Router route handler**, e.g. `app/api/stream/route.ts`.
+   - Export `runtime = "nodejs"` so it runs in the Node runtime.
+   - Handle `GET` requests.
+   - Accept an `interval` query parameter (in milliseconds), for example:
+     - `/api/stream?interval=500`
+   - Validate the interval:
+     - If it is missing, invalid, or <= 0, default to 1000 ms.
+     - Clamp to a minimum of 50 ms and a reasonable maximum (e.g. 10,000 ms).
+   - Every `interval` milliseconds, send an SSE event with JSON data containing:
+     - `value`: a random number between 0 and 100 (uniform).
+     - `timestamp`: current timestamp in ms.
+     - `seq`: an incrementing sequence number starting at 0.
+   - Also send an initial SSE event when the connection starts (e.g. a small status event with the effective interval).
+   - Use a `ReadableStream` and `TextEncoder` to construct SSE messages, with the appropriate headers:
+     - `Content-Type: text/event-stream`
+     - `Cache-Control: no-cache, no-transform`
+     - `Connection: keep-alive`
+     - `X-Accel-Buffering: no`
+   - Clean up the interval and close the stream when the client disconnects (listen to `request.signal` / `abort`).
+
+2. **Client-side SSE hook**
+   - Implement a custom React hook, e.g. `useRandomStream`, in a `hooks/` directory.
+   - The hook should:
+     - Take options like:
+       - `intervalMs` (initial interval in ms).
+       - `bufferSize` (max number of points to keep in memory, e.g. 200–240).
+     - Manage an `EventSource` pointing to `/api/stream?interval=...`.
+     - Track:
+       - `points`: array of `{ value: number; timestamp: number; seq: number }`.
+       - `status`: one of `"idle" | "connecting" | "connected" | "error" | "stopped"`.
+       - `error`: optional error message (string or null).
+       - `activeInterval`: the actual interval currently used for the connection.
+     - Provide methods:
+       - `start(intervalMs?: number)`: creates a new `EventSource` using the given interval or the last configured one.
+       - `stop()`: closes the `EventSource` and marks status as `"stopped"`.
+       - `reset()`: clears `points` and any error.
+     - Maintain a rolling buffer of points:
+       - When new data arrives, append to `points` and drop older entries if exceeding `bufferSize`.
+     - Compute basic stats from the current `points`:
+       - `count`
+       - `min`
+       - `max`
+       - `avg`
+   - Ensure cleanup of the `EventSource` on component unmount.
+
+3. **Views and layout (App Router)**
+   - Use the **App Router** with an `app/` directory.
+   - Implement:
+     - `app/layout.tsx`:
+       - Global HTML structure.
+       - Imports a global Tailwind stylesheet (e.g. `app/globals.css`).
+       - Sets sensible metadata: title `Real-time Random Number Streamer`.
+       - Provides a centered, responsive layout container.
+     - `app/page.tsx`:
+       - A (server) component that renders a main client component, e.g. `RandomStreamClient`.
+   - `RandomStreamClient` (client component):
+     - Uses `useRandomStream` with default `intervalMs = 1000`.
+     - Renders:
+       - A header with:
+         - App title: "Real-time Random Number Streamer".
+         - Short description.
+         - A small status pill that reflects the stream status (`connected`, `connecting`, `stopped`, `error`) and shows the active interval.
+       - Left column: controls + stats.
+       - Right column: visualization area with a **view toggle**.
+     - Implements a toggle between two views:
+       - **View 1 (default): Chart view**
+       - **View 2: List view**
+     - Does not use any persistence beyond in-memory React state.
+
+4. **Controls component**
+   - Create a `RandomStreamControls` client component.
+   - Accept props:
+     - `status`
+     - `activeInterval`
+     - `onStart(intervalMs: number)`
+     - `onStop()`
+     - `onReset()`
+   - Contains:
+     - A numeric input for **Interval (ms)**:
+       - Min 50 ms, max around 10000 ms, step 50 ms.
+     - Three buttons:
+       - **Start**:
+         - Calls `onStart` with the numeric input value.
+         - Disabled while status is `"connected"` or `"connecting"`.
+       - **Stop**:
+         - Calls `onStop`.
+         - Disabled unless currently running.
+       - **Reset**:
+         - Calls `onReset` to clear stats and values.
+     - A small text row showing the current active interval and the status as text.
+
+5. **Stats component**
+   - Create a `RandomStreamStats` component.
+   - Props:
+     - `points`
+     - `stats` ({ count, min, max, avg }).
+   - Renders in a card-style panel:
+     - Count, Min, Max, Average.
+     - The **latest value** (with sequence and localized time).
+   - Use a compact, typography-focused design with Tailwind on a dark background.
+
+6. **Chart view component (default)**
+   - Create `RandomStreamChart`:
+     - Props: `points`.
+     - Shows a simple but nice-looking line chart using **SVG** (no heavy chart library).
+     - Consider:
+       - Use a fixed virtual width/height (e.g. 600x240).
+       - Only plot the last ~100–120 points for clarity.
+       - Map `value` in 0–100 to the vertical axis.
+       - Draw:
+         - Light grid lines (e.g. at 0, 25, 50, 75, 100).
+         - A polyline/path representing the streaming values.
+         - Optionally a filled area under the line with a subtle gradient.
+     - If there are no points yet:
+       - Show a message like "Start the stream to see live data."
+
+7. **List view component**
+   - Create `RandomStreamList`:
+     - Props: `points`.
+     - Shows a scrollable list of values in a table or list:
+       - Sequence number.
+       - Value (formatted to 4 decimals).
+       - Local timestamp.
+     - Show only the last N values (e.g. 200), with the most recent at the top.
+     - Highlight the most recent value row.
+     - If there are no points yet:
+       - Show a placeholder message similar to the chart view.
+
+8. **View toggle**
+   - In `RandomStreamClient`, add a simple pill/toggle to switch between:
+     - "Chart view" (default)
+     - "List view"
+   - Use local state for the selected view.
+   - Make the toggle visually clear using Tailwind (e.g. segmented control).
+
+Styling and UX
+--------------
+
+- Use **Tailwind CSS**:
+  - Configure `tailwind.config.js` to scan `app/**/*.{js,ts,jsx,tsx,mdx}`, `components/**/*.{js,ts,jsx,tsx,mdx}`, and `pages/**/*.{js,ts,jsx,tsx,mdx}`.
+  - Use a **dark theme** background, e.g. slate-950 with slate-100 text.
+  - Use subtle borders, gradients, and shadows for cards and panels.
+- Make the layout responsive:
+  - On larger screens: two columns (controls+stats on the left, visualization on the right).
+  - On smaller screens: stack vertically.
+- No authentication, no database, and no persistence beyond in-memory state.
+
+Project setup
+-------------
+
+- Use `package.json` scripts:
+  - `"dev": "next dev"`
+  - `"build": "next build"`
+  - `"start": "next start"`
+  - `"lint": "next lint"`
+- Use TypeScript with strict settings.
+- Include basic `tsconfig.json`, `next.config.mjs`, and `next-env.d.ts` appropriate for a standard Next.js 14 App Router project.
+- Include Tailwind setup:
+  - `tailwind.config.js`
+  - `postcss.config.js`
+  - Global Tailwind imports in `app/globals.css`.
+
+Constraints and non-goals
+-------------------------
+
+- Do NOT use the old Pages Router (`pages/` routing with `getServerSideProps` etc.) for the main UI.
+- Do NOT use databases, auth, or any persistent storage.
+- Do NOT use heavy charting libraries; the chart should be a lightweight custom SVG implementation.
+- The only configuration exposed to the user is the **interval (ms)** via a UI control, passed to the server as a query param.
+
+Deliverable
+-----------
+
+Generate the full file structure and code for this app so that after installing dependencies (`npm install`), I can run `npm run dev`, open `http://localhost:3000`, and see:
+- A default **chart view** that updates using SSE when I click **Start**.
+- A **list view** I can switch to, displaying the same data as a table.
+- Basic stats (count, min, max, avg) and a latest-value card.
